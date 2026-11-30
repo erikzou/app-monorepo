@@ -39,6 +39,7 @@ import {
   useSwapFromTokenAmountAtom,
   useSwapQuoteActionLockAtom,
   useSwapQuoteEventCompletedAtom,
+  useSwapNetworksAtom,
   useSwapQuoteEventErrorAtom,
   useSwapToTokenAmountAtom,
 } from '@onekeyhq/kit/src/states/jotai/contexts/swap';
@@ -804,6 +805,7 @@ function StockPayTokenPopoverContent({
   showSwitchToTrade?: boolean;
   onTokenPress: (token: IToken) => void;
 }) {
+  const intl = useIntl();
   const { closePopover } = usePopoverContext();
   const navigation = useAppNavigation();
   const { accountInfo } = useSwapAddressInfo(ESwapDirectionType.FROM);
@@ -834,14 +836,31 @@ function StockPayTokenPopoverContent({
       },
     });
   }, [currentSelectToken, navigation]);
-  // TODO: placeholder copy; replace with i18n keys once the wording is final.
+  const [swapNetworks] = useSwapNetworksAtom();
+  const payTokenNetworkName = useMemo(
+    () =>
+      swapNetworks.find(
+        (network) => network.networkId === currentSelectToken?.networkId,
+      )?.name,
+    [currentSelectToken?.networkId, swapNetworks],
+  );
   const switchToTradeText = useMemo(() => {
-    const symbol = currentSelectToken?.symbol || 'stablecoins';
+    const symbol = currentSelectToken?.symbol ?? '';
     return {
-      description: `Not enough ${symbol}?`,
-      action: 'Get more',
+      // Without a network name, fall back to the generic "Not enough" prompt
+      // so no raw placeholder reaches the UI.
+      description: payTokenNetworkName
+        ? intl.formatMessage(
+            { id: ETranslations.market_need_token_on_network__desc },
+            { symbol, network: payTokenNetworkName },
+          )
+        : intl.formatMessage(
+            { id: ETranslations.earn_not_enough_token },
+            { token: symbol },
+          ),
+      action: intl.formatMessage({ id: ETranslations.market_swap_it__action }),
     };
-  }, [currentSelectToken?.symbol]);
+  }, [currentSelectToken?.symbol, intl, payTokenNetworkName]);
   return (
     <AccountSelectorProviderMirror
       config={{
