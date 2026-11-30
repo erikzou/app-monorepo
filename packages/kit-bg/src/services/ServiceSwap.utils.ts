@@ -1,5 +1,6 @@
 import BigNumber from 'bignumber.js';
 
+import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
 import { normalizeTokenContractAddress } from '@onekeyhq/shared/src/utils/tokenUtils';
 import {
   EProtocolOfExchange,
@@ -119,29 +120,60 @@ export function mergeSwapTokenLists(tokenLists: ISwapToken[][]) {
   );
 }
 
-// Stable coins that can stand in for each other when topping up a stock pay
-// token from another network.
-const STOCK_FUNDING_SOURCE_SYMBOLS = ['USDT', 'USDC'];
+// USDT/USDC and their bridged variants, grouped by the dollar they represent.
+// The backend stable coin list only says whether a token is stable, so the
+// family used for ranking comes from the symbol.
+const STOCK_FUNDING_SOURCE_FAMILIES: Record<string, 'USDT' | 'USDC'> = {
+  'USDT': 'USDT',
+  'USDT0': 'USDT',
+  'USD₮0': 'USDT',
+  'USDC': 'USDC',
+  'USDC.E': 'USDC',
+  'USDBC': 'USDC',
+};
 
-// Largest holding wins because the stable coins are interchangeable for the
-// purchase; the target's own symbol only breaks ties.
+export function getStockFundingSourceFamily(symbol: string) {
+  return STOCK_FUNDING_SOURCE_FAMILIES[symbol.toUpperCase()];
+}
+
+export function getStockFundingSourceTokenKey({
+  networkId,
+  contractAddress,
+}: Pick<ISwapToken, 'networkId' | 'contractAddress'>) {
+  const address = networkUtils.isEvmNetwork({ networkId })
+    ? contractAddress.toLowerCase()
+    : contractAddress;
+  return `${networkId}:${address}`;
+}
+
+// Three tiers, largest fiat value within the first non-empty tier:
+// 1. same family as the target (e.g. USDC.e for a USDC target),
+// 2. the other USDT/USDC family, 3. any other stable coin.
+// Without the backend stable list, only USDT/USDC families are eligible.
 export function pickStockFundingSourceToken({
   tokens,
   targetToken,
   minFiatValue,
+  stableTokenKeys,
 }: {
   tokens: ISwapToken[];
   targetToken: Pick<ISwapToken, 'networkId' | 'symbol'>;
   minFiatValue: number;
+  stableTokenKeys?: ReadonlySet<string>;
 }): ISwapToken | undefined {
-  const targetSymbol = targetToken.symbol.toUpperCase();
-  const symbols = new Set([targetSymbol, ...STOCK_FUNDING_SOURCE_SYMBOLS]);
-  let best: ISwapToken | undefined;
+  const targetFamily = getStockFundingSourceFamily(targetToken.symbol);
+  let best:
+    | { token: ISwapToken; tier: number; fiatValue: BigNumber }
+    | undefined;
   for (const token of tokens) {
-    const symbol = token.symbol.toUpperCase();
+    const family = getStockFundingSourceFamily(token.symbol);
     const fiatValue = new BigNumber(token.fiatValue ?? 0);
+    const isStable = stableTokenKeys
+      ? !token.isNative &&
+        stableTokenKeys.has(getStockFundingSourceTokenKey(token))
+      : Boolean(family);
     if (
-      !symbols.has(symbol) ||
+      !isStable ||
       token.networkId === targetToken.networkId ||
       !new BigNumber(token.balanceParsed ?? 0).gt(0) ||
       !fiatValue.gte(minFiatValue)
@@ -149,16 +181,19 @@ export function pickStockFundingSourceToken({
       // eslint-disable-next-line no-continue
       continue;
     }
-    const bestFiatValue = new BigNumber(best?.fiatValue ?? 0);
+    let tier = 2;
+    if (family && family === targetFamily) {
+      tier = 0;
+    } else if (family) {
+      tier = 1;
+    }
     if (
       !best ||
-      fiatValue.gt(bestFiatValue) ||
-      (fiatValue.eq(bestFiatValue) &&
-        symbol === targetSymbol &&
-        best.symbol.toUpperCase() !== targetSymbol)
+      tier < best.tier ||
+      (tier === best.tier && fiatValue.gt(best.fiatValue))
     ) {
-      best = token;
+      best = { token, tier, fiatValue };
     }
   }
-  return best;
+  return best?.token;
 }

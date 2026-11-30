@@ -180,6 +180,7 @@ import { liveActivityRemoteTracking } from './ServiceLiveActivity/subscriptionTr
 import {
   buildPerpDepositOrderStatusRequestParams,
   buildSwapReferralBuildTxParams,
+  getStockFundingSourceTokenKey,
   mergeSwapTokenLists,
   normalizeSwapTokenListCurrency,
   pickStockFundingSourceToken,
@@ -200,6 +201,11 @@ const SWAP_REFERRAL_LOOKUP_TIMEOUT_MS = 3000;
 const SWAP_TOKEN_SEARCH_CANCELLATION_TTL_MS = 5 * 60 * 1000;
 const SWAP_TOKEN_SEARCH_CANCELLATION_MAX_ENTRIES = 256;
 const STOCK_FUNDING_SOURCE_CACHE_TTL_MS = 60 * 1000;
+type IStockFundingSourceHoldings = {
+  tokens: ISwapToken[];
+  // Stable token keys from the backend list; undefined when the check failed.
+  stableTokenKeys?: Set<string>;
+};
 // UTXO chains hold no USDT/USDC, so querying them for a stable coin funding
 // source only adds requests.
 const STOCK_FUNDING_SOURCE_EXCLUDED_IMPLS = new Set<string>([
@@ -1402,7 +1408,7 @@ export default class ServiceSwap extends ServiceBase {
   // it before the user taps "Get more" and the Swap modal reuses the result.
   private stockFundingSourceTokensCache = new Map<
     string,
-    { expiresAt: number; promise: Promise<ISwapToken[]> }
+    { expiresAt: number; promise: Promise<IStockFundingSourceHoldings> }
   >();
 
   private getStockFundingSourceTokens({
@@ -1411,7 +1417,7 @@ export default class ServiceSwap extends ServiceBase {
   }: {
     indexedAccountId?: string;
     otherWalletTypeAccountId?: string;
-  }): Promise<ISwapToken[]> {
+  }): Promise<IStockFundingSourceHoldings> {
     const cacheKey = indexedAccountId ?? otherWalletTypeAccountId ?? '';
     const now = Date.now();
     const cached = this.stockFundingSourceTokensCache.get(cacheKey);
@@ -1460,11 +1466,16 @@ export default class ServiceSwap extends ServiceBase {
     if (!indexedAccountId && !otherWalletTypeAccountId) {
       return undefined;
     }
-    const tokens = await this.getStockFundingSourceTokens({
+    const { tokens, stableTokenKeys } = await this.getStockFundingSourceTokens({
       indexedAccountId,
       otherWalletTypeAccountId,
     });
-    return pickStockFundingSourceToken({ tokens, targetToken, minFiatValue });
+    return pickStockFundingSourceToken({
+      tokens,
+      targetToken,
+      minFiatValue,
+      stableTokenKeys,
+    });
   }
 
   private async loadStockFundingSourceTokens({
@@ -1473,7 +1484,7 @@ export default class ServiceSwap extends ServiceBase {
   }: {
     indexedAccountId?: string;
     otherWalletTypeAccountId?: string;
-  }): Promise<ISwapToken[]> {
+  }): Promise<IStockFundingSourceHoldings> {
     const swapSupportNetworks = await this.fetchSwapNetworks();
     const { swapSupportAccounts } = await this.getSupportSwapAllAccounts({
       indexedAccountId,
@@ -1508,9 +1519,59 @@ export default class ServiceSwap extends ServiceBase {
         }),
       ),
     );
-    return results.flatMap((result) =>
+    const tokens = results.flatMap((result) =>
       result.status === 'fulfilled' ? result.value : [],
     );
+    const stableTokenKeys = await this.classifyStockFundingSourceTokens(tokens);
+    return { tokens, stableTokenKeys };
+  }
+
+  // Classifies held tokens with the backend stable coin list. Returns
+  // undefined when the check fails so the picker falls back to USDT/USDC
+  // symbols instead of dropping the prefill.
+  private async classifyStockFundingSourceTokens(
+    tokens: ISwapToken[],
+  ): Promise<Set<string> | undefined> {
+    const addressesByNetwork = new Map<string, Set<string>>();
+    for (const token of tokens) {
+      if (
+        token.isNative ||
+        !token.contractAddress ||
+        !new BigNumber(token.fiatValue ?? 0).gt(0)
+      ) {
+        // eslint-disable-next-line no-continue
+        continue;
+      }
+      const addresses =
+        addressesByNetwork.get(token.networkId) ?? new Set<string>();
+      addresses.add(token.contractAddress);
+      addressesByNetwork.set(token.networkId, addresses);
+    }
+    if (!addressesByNetwork.size) {
+      return new Set();
+    }
+    try {
+      const results = await this.checkStableCoinsList({
+        list: Array.from(addressesByNetwork, ([networkId, addresses]) => ({
+          networkId,
+          contractAddressList: Array.from(addresses),
+        })),
+      });
+      return new Set(
+        results.flatMap((item) =>
+          item.results
+            .filter((result) => result.isStableCoin)
+            .map((result) =>
+              getStockFundingSourceTokenKey({
+                networkId: item.networkId,
+                contractAddress: result.contractAddress,
+              }),
+            ),
+        ),
+      );
+    } catch {
+      return undefined;
+    }
   }
 
   @backgroundMethod()

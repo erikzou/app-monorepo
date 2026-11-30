@@ -1,6 +1,9 @@
 import type { ISwapToken } from '@onekeyhq/shared/types/swap/types';
 
-import { pickStockFundingSourceToken } from './ServiceSwap.utils';
+import {
+  getStockFundingSourceTokenKey,
+  pickStockFundingSourceToken,
+} from './ServiceSwap.utils';
 
 function token(
   networkId: string,
@@ -13,52 +16,110 @@ function token(
     symbol,
     fiatValue,
     balanceParsed,
-    contractAddress: `${networkId}-${symbol}`,
+    contractAddress: `0x${networkId.length}${symbol}`.toLowerCase(),
     decimals: 6,
   } as ISwapToken;
 }
 
-const target = { networkId: 'evm--56', symbol: 'USDT' };
+function stableKeys(tokens: ISwapToken[]) {
+  return new Set(tokens.map((item) => getStockFundingSourceTokenKey(item)));
+}
+
+const usdcTarget = { networkId: 'evm--56', symbol: 'USDC' };
 
 describe('pickStockFundingSourceToken', () => {
-  it('picks the largest stable coin holding on another network', () => {
+  const ethDai = token('evm--1', 'DAI', '800');
+  const ethUsdt = token('evm--1', 'USDT', '500');
+  const arbUsdcE = token('evm--42161', 'USDC.e', '50');
+
+  it('prefers the target family over larger holdings', () => {
+    const tokens = [ethDai, ethUsdt, arbUsdcE];
     const result = pickStockFundingSourceToken({
-      tokens: [
-        token('evm--56', 'USDT', '900'),
-        token('evm--1', 'USDT', '80'),
-        token('evm--42161', 'USDC', '50'),
-        token('evm--1', 'USDC', '500'),
-      ],
-      targetToken: target,
+      tokens,
+      targetToken: usdcTarget,
       minFiatValue: 5,
+      stableTokenKeys: stableKeys(tokens),
     });
-    expect(result?.networkId).toBe('evm--1');
-    expect(result?.symbol).toBe('USDC');
+    expect(result).toBe(arbUsdcE);
   });
 
-  it('prefers the target symbol when amounts tie', () => {
-    const result = pickStockFundingSourceToken({
-      tokens: [
-        token('evm--1', 'USDC', '100'),
-        token('sol--101', 'USDT', '100'),
-      ],
-      targetToken: target,
-      minFiatValue: 5,
-    });
-    expect(result?.networkId).toBe('sol--101');
-    expect(result?.symbol).toBe('USDT');
+  it('falls back to the other USDT/USDC family, then other stable coins', () => {
+    const withUsdt = [ethDai, ethUsdt];
+    expect(
+      pickStockFundingSourceToken({
+        tokens: withUsdt,
+        targetToken: usdcTarget,
+        minFiatValue: 5,
+        stableTokenKeys: stableKeys(withUsdt),
+      }),
+    ).toBe(ethUsdt);
+
+    expect(
+      pickStockFundingSourceToken({
+        tokens: [ethDai],
+        targetToken: usdcTarget,
+        minFiatValue: 5,
+        stableTokenKeys: stableKeys([ethDai]),
+      }),
+    ).toBe(ethDai);
   });
 
-  it('ignores dust, zero balances, and unrelated tokens', () => {
-    const result = pickStockFundingSourceToken({
-      tokens: [
-        token('evm--1', 'USDT', '3'),
-        token('evm--10', 'USDT', '50', '0'),
-        token('evm--1', 'ETH', '1000'),
-      ],
-      targetToken: target,
-      minFiatValue: 5,
-    });
-    expect(result).toBeUndefined();
+  it('picks the largest holding within a tier', () => {
+    const smaller = token('evm--1', 'USDC', '120');
+    const larger = token('sol--101', 'USDC', '300');
+    const tokens = [smaller, larger];
+    expect(
+      pickStockFundingSourceToken({
+        tokens,
+        targetToken: usdcTarget,
+        minFiatValue: 5,
+        stableTokenKeys: stableKeys(tokens),
+      }),
+    ).toBe(larger);
+  });
+
+  it('only accepts tokens on the backend stable list', () => {
+    const fakeUsdt = token('evm--1', 'USDT', '999');
+    expect(
+      pickStockFundingSourceToken({
+        tokens: [fakeUsdt, ethDai],
+        targetToken: usdcTarget,
+        minFiatValue: 5,
+        stableTokenKeys: stableKeys([ethDai]),
+      }),
+    ).toBe(ethDai);
+  });
+
+  it('falls back to USDT/USDC symbols when the backend check failed', () => {
+    expect(
+      pickStockFundingSourceToken({
+        tokens: [ethDai, ethUsdt, arbUsdcE],
+        targetToken: usdcTarget,
+        minFiatValue: 5,
+      }),
+    ).toBe(arbUsdcE);
+    expect(
+      pickStockFundingSourceToken({
+        tokens: [ethDai],
+        targetToken: usdcTarget,
+        minFiatValue: 5,
+      }),
+    ).toBeUndefined();
+  });
+
+  it('ignores the target network, dust, and zero balances', () => {
+    const tokens = [
+      token('evm--56', 'USDC', '900'),
+      token('evm--1', 'USDC', '3'),
+      token('evm--10', 'USDC', '50', '0'),
+    ];
+    expect(
+      pickStockFundingSourceToken({
+        tokens,
+        targetToken: usdcTarget,
+        minFiatValue: 5,
+        stableTokenKeys: stableKeys(tokens),
+      }),
+    ).toBeUndefined();
   });
 });
