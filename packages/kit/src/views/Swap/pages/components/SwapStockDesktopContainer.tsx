@@ -63,6 +63,7 @@ import {
   EOnboardingV2Routes,
   ERootRoutes,
 } from '@onekeyhq/shared/src/routes';
+import { EModalSwapRoutes } from '@onekeyhq/shared/src/routes/swap';
 import { swrKeys } from '@onekeyhq/shared/src/utils/swrCacheUtils';
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 import type { IMarketBasicConfigNetwork } from '@onekeyhq/shared/types/marketV2';
@@ -793,15 +794,54 @@ function StockPayTokenPopoverContent({
   currentSelectToken,
   disableNativeToken,
   disableCurrentToken = true,
+  showSwitchToTrade = false,
   onTokenPress,
 }: {
   tokens: IToken[];
   currentSelectToken?: ISwapToken;
   disableNativeToken?: boolean;
   disableCurrentToken?: boolean;
+  showSwitchToTrade?: boolean;
   onTokenPress: (token: IToken) => void;
 }) {
   const { closePopover } = usePopoverContext();
+  const navigation = useAppNavigation();
+  const { accountInfo } = useSwapAddressInfo(ESwapDirectionType.FROM);
+  const indexedAccountId = accountInfo?.indexedAccount?.id;
+  const otherWalletTypeAccountId = indexedAccountId
+    ? undefined
+    : (accountInfo?.account?.id ?? accountInfo?.dbAccount?.id);
+  // Warm the cross-network holdings while the dropdown is open, so the Swap
+  // modal opened by "Get more" can prefill From without waiting.
+  useEffect(() => {
+    if (!showSwitchToTrade) {
+      return;
+    }
+    void backgroundApiProxy.serviceSwap.prefetchStockFundingSourceTokens({
+      indexedAccountId,
+      otherWalletTypeAccountId,
+    });
+  }, [indexedAccountId, otherWalletTypeAccountId, showSwitchToTrade]);
+  // Pay tokens only cover the stock's own network, so let users acquire the
+  // selected pay token (e.g. BSC USDT) from another network via Swap/Bridge.
+  const handleSwitchToTrade = useCallback(() => {
+    navigation.pushModal(EModalRoutes.SwapModal, {
+      screen: EModalSwapRoutes.SwapMainLand,
+      params: {
+        importToToken: currentSelectToken,
+        swapTabSwitchType: ESwapTabSwitchType.SWAP,
+        prefillFromFundingSource: true,
+      },
+    });
+  }, [currentSelectToken, navigation]);
+  // TODO: placeholder copy; replace with i18n keys once the wording is final.
+  const switchToTradeText = useMemo(() => {
+    const symbol = currentSelectToken?.symbol || 'stablecoins';
+    return {
+      description: `Not enough ${symbol}?`,
+      action: 'Get more',
+    };
+  }, [currentSelectToken?.symbol]);
   return (
     <AccountSelectorProviderMirror
       config={{
@@ -822,7 +862,9 @@ function StockPayTokenPopoverContent({
         onTradePress={() => {
           void closePopover?.();
         }}
-        disabledOnSwitchToTrade
+        onSwitchToTrade={handleSwitchToTrade}
+        switchToTradeText={switchToTradeText}
+        disabledOnSwitchToTrade={!showSwitchToTrade}
         disableNativeToken={disableNativeToken}
         disableInternalTokenDetailFetch
         sortTokensByValue={false}
@@ -1056,6 +1098,7 @@ function StockAmountInput({
                       disableNativeToken={
                         isBuySide ? disableNativePayToken : false
                       }
+                      showSwitchToTrade={isBuySide}
                       onTokenPress={selectPayToken}
                     />
                   ),

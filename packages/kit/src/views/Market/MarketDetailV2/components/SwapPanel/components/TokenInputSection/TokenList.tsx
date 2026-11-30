@@ -16,6 +16,7 @@ import type { ISwapToken } from '@onekeyhq/shared/types/swap/types';
 
 import { SwitchToTradePrompt } from './SwitchToTradePrompt';
 
+import type { ISwitchToTradePromptText } from './SwitchToTradePrompt';
 import type { IToken } from '../../types';
 
 type IEnhancedToken = IToken & {
@@ -35,6 +36,8 @@ interface ITokenListProps {
   tokens?: IEnhancedToken[];
   onTokenPress?: (token: IToken) => void;
   onTradePress: () => void;
+  onSwitchToTrade?: () => void;
+  switchToTradeText?: ISwitchToTradePromptText;
   disabledOnSwitchToTrade?: boolean;
   currentSelectToken?: ISwapToken;
   disableNativeToken?: boolean;
@@ -50,6 +53,8 @@ export function TokenList({
   tokens = [],
   onTokenPress,
   onTradePress,
+  onSwitchToTrade,
+  switchToTradeText,
   disabledOnSwitchToTrade,
   currentSelectToken,
   disableNativeToken,
@@ -256,7 +261,11 @@ export function TokenList({
             })}
       </YStack>
       {disabledOnSwitchToTrade ? null : (
-        <SwitchToTradePrompt onTradePress={onTradePress} />
+        <SwitchToTradePrompt
+          onTradePress={onTradePress}
+          onSwitchToTrade={onSwitchToTrade}
+          text={switchToTradeText}
+        />
       )}
     </YStack>
   );

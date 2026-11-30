@@ -1,3 +1,5 @@
+import BigNumber from 'bignumber.js';
+
 import { normalizeTokenContractAddress } from '@onekeyhq/shared/src/utils/tokenUtils';
 import {
   EProtocolOfExchange,
@@ -115,4 +117,48 @@ export function mergeSwapTokenLists(tokenLists: ISwapToken[][]) {
       return true;
     }),
   );
+}
+
+// Stable coins that can stand in for each other when topping up a stock pay
+// token from another network.
+const STOCK_FUNDING_SOURCE_SYMBOLS = ['USDT', 'USDC'];
+
+// Largest holding wins because the stable coins are interchangeable for the
+// purchase; the target's own symbol only breaks ties.
+export function pickStockFundingSourceToken({
+  tokens,
+  targetToken,
+  minFiatValue,
+}: {
+  tokens: ISwapToken[];
+  targetToken: Pick<ISwapToken, 'networkId' | 'symbol'>;
+  minFiatValue: number;
+}): ISwapToken | undefined {
+  const targetSymbol = targetToken.symbol.toUpperCase();
+  const symbols = new Set([targetSymbol, ...STOCK_FUNDING_SOURCE_SYMBOLS]);
+  let best: ISwapToken | undefined;
+  for (const token of tokens) {
+    const symbol = token.symbol.toUpperCase();
+    const fiatValue = new BigNumber(token.fiatValue ?? 0);
+    if (
+      !symbols.has(symbol) ||
+      token.networkId === targetToken.networkId ||
+      !new BigNumber(token.balanceParsed ?? 0).gt(0) ||
+      !fiatValue.gte(minFiatValue)
+    ) {
+      // eslint-disable-next-line no-continue
+      continue;
+    }
+    const bestFiatValue = new BigNumber(best?.fiatValue ?? 0);
+    if (
+      !best ||
+      fiatValue.gt(bestFiatValue) ||
+      (fiatValue.eq(bestFiatValue) &&
+        symbol === targetSymbol &&
+        best.symbol.toUpperCase() !== targetSymbol)
+    ) {
+      best = token;
+    }
+  }
+  return best;
 }

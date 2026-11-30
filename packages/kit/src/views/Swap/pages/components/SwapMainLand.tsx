@@ -160,6 +160,7 @@ import {
   useSwapAddressInfo,
 } from '../../hooks/useSwapAccount';
 import { useSwapBuildTx } from '../../hooks/useSwapBuiltTx';
+import { useSwapFundingSourcePrefill } from '../../hooks/useSwapFundingSourcePrefill';
 import { useSwapInit } from '../../hooks/useSwapGlobal';
 import { useSwapLimitOrdersVisibilityRefresh } from '../../hooks/useSwapLimitOrdersVisibilityRefresh';
 import { useSwapMarketDetailToken } from '../../hooks/useSwapMarketDetailToken';
@@ -331,6 +332,10 @@ const SwapMainLoad = ({
   const intl = useIntl();
   const { gtLg } = useMedia();
   const { fetchLoading } = useSwapInit(swapInitParams, pendingSwapDraft);
+  useSwapFundingSourcePrefill({
+    enabled: Boolean(swapInitParams?.prefillFromFundingSource),
+    initLoading: fetchLoading,
+  });
   const onTradeAgainFromSource = useSwapHistoryTradeAgainHandler();
   const historyChannelIntent = useSwapHistoryChannelIntent();
   const analyticsSwapSource = swapInitParams?.swapSource;

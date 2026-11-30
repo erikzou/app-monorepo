@@ -41,6 +41,7 @@ const SwapMainLandModalPage = () => {
     marketNonStockTrade,
     closeModalAfterSwapBroadcast,
     onSwapBroadcast,
+    prefillFromFundingSource,
   } = route.params ?? {};
   const { activeAccount } = useActiveAccount({
     num: 0,
@@ -96,6 +97,7 @@ const SwapMainLandModalPage = () => {
           tradeAgainFromHistory,
           closeModalAfterSwapBroadcast,
           onSwapBroadcast,
+          prefillFromFundingSource,
         }}
       />
     </Page>

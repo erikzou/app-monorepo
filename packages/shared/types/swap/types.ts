@@ -229,6 +229,8 @@ export interface ISwapInitParams {
   tradeAgainRequestId?: number;
   closeModalAfterSwapBroadcast?: boolean;
   onSwapBroadcast?: () => void | Promise<void>;
+  // Fill an empty From with the same asset held on another network.
+  prefillFromFundingSource?: boolean;
 }
 
 // token & network

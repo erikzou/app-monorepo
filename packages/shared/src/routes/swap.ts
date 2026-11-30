@@ -60,6 +60,7 @@ export type IModalSwapParamList = {
     marketPresetToken?: IMarketPresetTokenContext;
     closeModalAfterSwapBroadcast?: boolean;
     onSwapBroadcast?: () => void | Promise<void>;
+    prefillFromFundingSource?: boolean;
   };
   [EModalSwapRoutes.SwapTokenSelect]: {
     type: ESwapDirectionType;

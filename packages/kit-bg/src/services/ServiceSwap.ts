@@ -20,6 +20,13 @@ import { XMR_DECIMALS } from '@onekeyhq/shared/src/config/xmr';
 import { USD_CURRENCY_ID } from '@onekeyhq/shared/src/consts/currencyConsts';
 import { PERPS_NETWORK_ID } from '@onekeyhq/shared/src/consts/perp';
 import {
+  IMPL_BCH,
+  IMPL_BTC,
+  IMPL_DOGE,
+  IMPL_KASPA,
+  IMPL_LTC,
+} from '@onekeyhq/shared/src/engine/engineConsts';
+import {
   InvalidAddress,
   OneKeyError,
   OneKeyLocalError,
@@ -175,6 +182,7 @@ import {
   buildSwapReferralBuildTxParams,
   mergeSwapTokenLists,
   normalizeSwapTokenListCurrency,
+  pickStockFundingSourceToken,
   resolveSwapRequestAccountContext,
   shouldAttachSwapReferralBuildTxParams,
 } from './ServiceSwap.utils';
@@ -191,6 +199,16 @@ import type { IAllNetworkAccountInfo } from './ServiceAllNetwork/ServiceAllNetwo
 const SWAP_REFERRAL_LOOKUP_TIMEOUT_MS = 3000;
 const SWAP_TOKEN_SEARCH_CANCELLATION_TTL_MS = 5 * 60 * 1000;
 const SWAP_TOKEN_SEARCH_CANCELLATION_MAX_ENTRIES = 256;
+const STOCK_FUNDING_SOURCE_CACHE_TTL_MS = 60 * 1000;
+// UTXO chains hold no USDT/USDC, so querying them for a stable coin funding
+// source only adds requests.
+const STOCK_FUNDING_SOURCE_EXCLUDED_IMPLS = new Set<string>([
+  IMPL_BTC,
+  IMPL_LTC,
+  IMPL_DOGE,
+  IMPL_BCH,
+  IMPL_KASPA,
+]);
 
 type ISwapBuildTxContext = {
   accountId?: string;
@@ -1377,6 +1395,122 @@ export default class ServiceSwap extends ServiceBase {
       }
     }
     return { accountIdKey, swapSupportAccounts, supportAccountsFetchFailed };
+  }
+
+  // Short-lived per-account holdings used to prefill a stock top-up Swap. The
+  // lookup fans out one request per network, so the stock Pay dropdown warms
+  // it before the user taps "Get more" and the Swap modal reuses the result.
+  private stockFundingSourceTokensCache = new Map<
+    string,
+    { expiresAt: number; promise: Promise<ISwapToken[]> }
+  >();
+
+  private getStockFundingSourceTokens({
+    indexedAccountId,
+    otherWalletTypeAccountId,
+  }: {
+    indexedAccountId?: string;
+    otherWalletTypeAccountId?: string;
+  }): Promise<ISwapToken[]> {
+    const cacheKey = indexedAccountId ?? otherWalletTypeAccountId ?? '';
+    const now = Date.now();
+    const cached = this.stockFundingSourceTokensCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.promise;
+    }
+    const promise = this.loadStockFundingSourceTokens({
+      indexedAccountId,
+      otherWalletTypeAccountId,
+    }).catch((error: unknown) => {
+      this.stockFundingSourceTokensCache.delete(cacheKey);
+      throw error;
+    });
+    this.stockFundingSourceTokensCache.set(cacheKey, {
+      expiresAt: now + STOCK_FUNDING_SOURCE_CACHE_TTL_MS,
+      promise,
+    });
+    return promise;
+  }
+
+  @backgroundMethod()
+  async prefetchStockFundingSourceTokens(params: {
+    indexedAccountId?: string;
+    otherWalletTypeAccountId?: string;
+  }): Promise<void> {
+    if (!params.indexedAccountId && !params.otherWalletTypeAccountId) {
+      return;
+    }
+    await this.getStockFundingSourceTokens(params).catch(() => undefined);
+  }
+
+  // Finds the user's largest same-asset stablecoin holding on another network
+  // so a stock pay token can be topped up via Swap/Bridge in one step.
+  @backgroundMethod()
+  async findStockFundingSourceToken({
+    indexedAccountId,
+    otherWalletTypeAccountId,
+    targetToken,
+    minFiatValue,
+  }: {
+    indexedAccountId?: string;
+    otherWalletTypeAccountId?: string;
+    targetToken: Pick<ISwapToken, 'networkId' | 'symbol'>;
+    minFiatValue: number;
+  }): Promise<ISwapToken | undefined> {
+    if (!indexedAccountId && !otherWalletTypeAccountId) {
+      return undefined;
+    }
+    const tokens = await this.getStockFundingSourceTokens({
+      indexedAccountId,
+      otherWalletTypeAccountId,
+    });
+    return pickStockFundingSourceToken({ tokens, targetToken, minFiatValue });
+  }
+
+  private async loadStockFundingSourceTokens({
+    indexedAccountId,
+    otherWalletTypeAccountId,
+  }: {
+    indexedAccountId?: string;
+    otherWalletTypeAccountId?: string;
+  }): Promise<ISwapToken[]> {
+    const swapSupportNetworks = await this.fetchSwapNetworks();
+    const { swapSupportAccounts } = await this.getSupportSwapAllAccounts({
+      indexedAccountId,
+      otherWalletTypeAccountId,
+      swapSupportNetworks,
+    });
+    const seenNetworkIds = new Set<string>();
+    const accounts = swapSupportAccounts.filter((account) => {
+      if (
+        !account.apiAddress ||
+        account.isTestnet ||
+        STOCK_FUNDING_SOURCE_EXCLUDED_IMPLS.has(
+          networkUtils.getNetworkImpl({ networkId: account.networkId }),
+        ) ||
+        networkUtils.isAllNetwork({ networkId: account.networkId }) ||
+        seenNetworkIds.has(account.networkId)
+      ) {
+        return false;
+      }
+      seenNetworkIds.add(account.networkId);
+      return true;
+    });
+    const results = await Promise.allSettled(
+      accounts.map((account) =>
+        this.fetchSwapTokens({
+          networkId: account.networkId,
+          accountNetworkId: account.networkId,
+          accountAddress: account.apiAddress,
+          accountId: account.accountId,
+          onlyAccountTokens: true,
+          protocol: ESwapTabSwitchType.SWAP,
+        }),
+      ),
+    );
+    return results.flatMap((result) =>
+      result.status === 'fulfilled' ? result.value : [],
+    );
   }
 
   @backgroundMethod()

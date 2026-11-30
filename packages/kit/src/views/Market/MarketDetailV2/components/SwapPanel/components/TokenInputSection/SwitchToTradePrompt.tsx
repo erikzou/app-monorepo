@@ -6,16 +6,29 @@ import { ETranslations } from '@onekeyhq/shared/src/locale';
 
 interface ISwitchToTradePromptProps {
   onTradePress: () => void;
+  // Replaces the default empty-Swap navigation, e.g. to preset the target token.
+  onSwitchToTrade?: () => void;
+  // Overrides the default "switch to Trade" copy.
+  text?: ISwitchToTradePromptText;
+}
+
+export interface ISwitchToTradePromptText {
+  description: string;
+  action: string;
 }
 
 export function SwitchToTradePrompt(props: ISwitchToTradePromptProps) {
-  const { onTradePress } = props;
+  const { onTradePress, onSwitchToTrade, text } = props;
   const intl = useIntl();
   const { onSwap } = useMarketTradeActions(null);
 
   const handleTradePress = () => {
-    void onSwap();
     onTradePress?.();
+    if (onSwitchToTrade) {
+      onSwitchToTrade();
+      return;
+    }
+    void onSwap();
   };
 
   return (
@@ -30,9 +43,13 @@ export function SwitchToTradePrompt(props: ISwitchToTradePromptProps) {
       justifyContent="center"
     >
       <SizableText size="$bodyMd" color="$textSubdued" textAlign="center">
-        {intl.formatMessage({ id: ETranslations.dexmarket_switch_to_trade })}
+        {text
+          ? `${text.description} `
+          : intl.formatMessage({ id: ETranslations.dexmarket_switch_to_trade })}
         <SizableText fontWeight="bold" cursor="pointer">
-          {intl.formatMessage({ id: ETranslations.global_trade })}
+          {text
+            ? text.action
+            : intl.formatMessage({ id: ETranslations.global_trade })}
         </SizableText>
       </SizableText>
     </YStack>
